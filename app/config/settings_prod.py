@@ -324,7 +324,7 @@ TEST_RUNNER = 'tests.runner.TestRunner'
 
 REST_FRAMEWORK = {
     'DEFAULT_RENDERER_CLASSES': [
-        'rest_framework.renderers.JSONRenderer',
+        'helpers.renderers.OrjsonRenderer',
         'helpers.renderers.GeoJSONRenderer',
     ],
     'DEFAULT_AUTHENTICATION_CLASSES': [
