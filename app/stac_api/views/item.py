@@ -295,10 +295,12 @@ class AssetsList(generics.GenericAPIView):
 
     def get_queryset(self):
         # filter based on the url
+        # select_related: AssetSerializer reads asset.item.collection.name for every asset's
+        # links, without it each asset triggers two extra queries (item, then collection).
         return Asset.objects.filter(
             item__collection__name=self.kwargs['collection_name'],
             item__name=self.kwargs['item_name']
-        ).order_by('name')
+        ).select_related('item__collection').order_by('name')
 
     def get(self, request, *args, **kwargs):
         validate_item(self.kwargs)

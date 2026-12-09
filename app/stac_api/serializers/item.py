@@ -38,17 +38,20 @@ from stac_api.validators_serializer import validate_uniqueness_and_create
 logger = logging.getLogger(__name__)
 
 
-class BboxSerializer(gis_serializers.GeoFeatureModelSerializer):
+class BboxField(serializers.ReadOnlyField):  # pylint: disable=abstract-method
+    '''Read-only bbox computed from the item geometry.
 
-    class Meta:
-        model = Item
-        geo_field = "geometry"
-        auto_bbox = True
-        fields = ['geometry']
+    This used to be a full GeoFeatureModelSerializer with auto_bbox, which serialized the whole
+    geometry to GeoJSON a second time only to keep the bbox. Reading the GEOS extent directly
+    gives the same (xmin, ymin, xmax, ymax) values without that cost.
+    '''
 
-    def to_representation(self, instance):
-        python_native = super().to_representation(instance)
-        return python_native['bbox']
+    def __init__(self, **kwargs):
+        kwargs['source'] = '*'
+        super().__init__(**kwargs)
+
+    def to_representation(self, value):
+        return value.geometry.extent
 
 
 class ItemLinkSerializer(NonNullModelSerializer):
@@ -399,7 +402,7 @@ class ItemSerializer(NonNullModelSerializer, UpsertModelSerializerMixin):
     # read only fields
     type = serializers.SerializerMethodField()
     collection = serializers.SlugRelatedField(slug_field='name', read_only=True)
-    bbox = BboxSerializer(source='*', read_only=True)
+    bbox = BboxField()
     assets = AssetsForItemSerializer(many=True, required=False)
     stac_version = serializers.SerializerMethodField()
 

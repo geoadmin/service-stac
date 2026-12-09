@@ -545,11 +545,26 @@ def is_api_version_1(request):
 
 
 def get_url(request, view, args=None):
-    '''Get an full url based on a view name'''
-    ns = request.resolver_match.namespace
-    if ns is not None:
-        view = ns + ':' + view
-    return request.build_absolute_uri(reverse(view, current_app=ns, args=args))
+    '''Get an full url based on a view name
+
+    Results are memoized on the request: list endpoints build the same root/parent links for
+    every item, and reverse() + build_absolute_uri() is comparatively expensive.
+    '''
+    cache = getattr(request, '_stac_url_cache', None)
+    if cache is None:
+        cache = {}
+        try:
+            request._stac_url_cache = cache  # pylint: disable=protected-access
+        except AttributeError:
+            pass
+    key = (view, tuple(args) if args else None)
+    url = cache.get(key)
+    if url is None:
+        ns = request.resolver_match.namespace
+        view_name = ns + ':' + view if ns is not None else view
+        url = request.build_absolute_uri(reverse(view_name, current_app=ns, args=args))
+        cache[key] = url
+    return url
 
 
 def get_browser_url(request, view, collection=None, item=None):

@@ -30,6 +30,7 @@ gevent = "~=25.5"
 gunicorn = "~=23.0"
 psycopg = {extras = ["binary", "pool"], version = "~=3.2"}
 numpy = "~=2.3"
+orjson = "~=3.13"
 python-dotenv = "~=1.1"
 djangorestframework = "~=3.16"
 Django = "~=5.2"
