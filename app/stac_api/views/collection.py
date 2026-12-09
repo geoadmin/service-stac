@@ -164,8 +164,10 @@ class CollectionAssetsList(generics.GenericAPIView):
 
     def get_queryset(self):
         # filter based on the url
+        # select_related: the serializer reads asset.collection.name for every asset's links,
+        # without it each asset triggers an extra query.
         return CollectionAsset.objects.filter(collection__name=self.kwargs['collection_name']
-                                             ).order_by('name')
+                                             ).select_related('collection').order_by('name')
 
     def get(self, request, *args, **kwargs):
         validate_collection(self.kwargs)
