@@ -13,6 +13,8 @@ from stac_api.validators import _validate_href_configured_pattern
 from stac_api.validators import _validate_href_scheme
 from stac_api.validators import get_media_type
 from stac_api.validators import normalize_and_validate_media_type
+from stac_api.validators import validate_asset_name
+from stac_api.validators import validate_asset_name_with_media_type
 from stac_api.validators import validate_cache_control_header
 from stac_api.validators import validate_content_encoding
 from stac_api.validators import validate_expires
@@ -143,6 +145,19 @@ class TestMediaTypeValidators(TestCase):
         for media_type_str in media_type_strings:
             self.assertRaises(ValidationError, normalize_and_validate_media_type, media_type_str)
             self.assertRaises(KeyError, get_media_type, media_type_str)
+
+    def test_pmtiles_media_type(self):
+        media_type_str = 'application/vnd.pmtiles'
+
+        self.assertEqual(normalize_and_validate_media_type(media_type_str), media_type_str)
+        validate_asset_name('swissimage_3857.pmtiles')
+        validate_asset_name_with_media_type('swissimage_3857.pmtiles', media_type_str)
+        self.assertRaises(
+            ValidationError,
+            validate_asset_name_with_media_type,
+            'swissimage_3857.tar',
+            media_type_str
+        )
 
 
 class TestExternalAssetValidators(TestCase):
