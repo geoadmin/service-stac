@@ -603,6 +603,7 @@ The service is configured by Environment Variable:
 | DB_HOST | service_stac | Database host |
 | DB_PORT | 5432 | Database port |
 | DB_NAME_TEST | test_service_stac | Database name used for unittest |
+| DB_STATEMENT_TIMEOUT_MS | `None` | Maximum duration of a single SQL statement in milliseconds; PostgreSQL cancels statements that run longer. `0` disables the timeout. When `None`, the timeout configured in PostgreSQL applies (none by default). Management commands also use this value, so long-running jobs and migrations might need a higher one. |
 
 #### **Asset Storage settings (AWS S3)**
 
