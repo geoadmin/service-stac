@@ -1,15 +1,32 @@
 import functools
+from collections import defaultdict
 from datetime import timedelta
 
+import pgtrigger
+
 from django.conf import settings
+from django.contrib.postgres.functions import TransactionNow
 from django.core.management.base import CommandParser
+from django.db import transaction
+from django.db.models import F
 from django.utils import timezone
 
+from stac_api.models.collection import Collection
 from stac_api.models.general import BaseAssetUpload
 from stac_api.models.item import Asset
 from stac_api.models.item import AssetUpload
 from stac_api.models.item import Item
 from stac_api.utils import CustomBaseCommand
+
+# Triggers that update the parent collection each time an item is updated or deleted.
+ITEM_TO_COLLECTION_TRIGGERS = (
+    'stac_api.Item:add_or_del_collection_child_trigger',
+    'stac_api.Item:update_collection_child_trigger',
+    'stac_api.Item:update_collection_child_trigger_etag_only',
+    'stac_api.Item:add_del_item_collection_extent_trigger',
+    'stac_api.Item:add_del_item_collection_file_size_trigger',
+    'stac_api.Item:update_item_collection_file_size_trigger',
+)
 
 
 class SafetyAbort(Exception):
@@ -83,7 +100,46 @@ class Command(CustomBaseCommand):
             )
         )
 
-    def delete_by_batch(self, queryset, object_type, batch_size):
+    def _delete_batch(
+        self, queryset, batch_size, collection_field, size_field, **collection_values
+    ):
+        '''Delete up to batch_size objects and update each of their collections once.
+
+        Letting the triggers update the collection for every object creates thousands of versions of
+        the same few collection rows in one transaction. This slows down all queries reading them.
+
+        Args:
+            queryset: objects to delete
+            batch_size: maximum number of objects to delete
+            collection_field: field of the object that holds the id of its collection
+            size_field: field of the object that counts in the total data size of its collection
+            collection_values: additional values to set on the collections
+
+        Returns:
+            Tuple with the expected number of deletions and the deleted objects per type
+        '''
+        ids = []
+        deleted_sizes = defaultdict(int)
+        rows = queryset.values_list('id', collection_field, size_field)[:batch_size]
+        for object_id, collection_id, size in rows:
+            ids.append(object_id)
+            deleted_sizes[collection_id] += size or 0
+
+        with pgtrigger.ignore(*ITEM_TO_COLLECTION_TRIGGERS), transaction.atomic():
+            # Do not run any query in this block before delete(). It first removes the files from
+            # S3, which takes minutes, and a query would keep a transaction open during that time.
+            (_, deleted_objs) = queryset.model.objects.filter(id__in=ids).delete()
+
+            # The etag is updated by a trigger of the collection itself.
+            for collection_id, deleted_size in sorted(deleted_sizes.items()):
+                Collection.objects.filter(id=collection_id).update(
+                    total_data_size=F('total_data_size') - deleted_size,
+                    updated=TransactionNow(),
+                    **collection_values
+                )
+        return len(ids), deleted_objs
+
+    def delete_by_batch(self, queryset, batch_size, **batch_options):
         # When many rows are involved, looping over each one is very slow.
         # Running a single delete() against all of them consumes a lot of memory
         # and does not delete anything if it fails mid-way. Hence, we batch.
@@ -101,25 +157,26 @@ class Command(CustomBaseCommand):
         # not. We can remove the remaining rows next time we run. That's better
         # than waiting forever, to fail and to have to start from scratch next
         # time.
-        type_name = f'stac_api.{object_type.__name__}'
+        type_name = f'stac_api.{queryset.model.__name__}'
         total = queryset.count()
         deleted_count = 0
         while deleted_count < total:
             # We cannot just call queryset[:batch_size].delete() because DELETE
             # does not support LIMIT/OFFSET. So instead we extract the ids
             # then we'll build a new QuerySet to DELETE them.
-            ids = queryset.values('id')[:batch_size]
-            expected_deletions = len(ids)
-            if expected_deletions == 0:
-                break
             dry_run_prefix = ''
             if self.options['dry_run']:
                 dry_run_prefix = '[dry run]: '
                 deleted_objs = {}
+                expected_deletions = len(queryset.values('id')[:batch_size])
                 actual_deletions = expected_deletions
             else:
-                (_, deleted_objs) = object_type.objects.filter(id__in=ids).delete()
+                expected_deletions, deleted_objs = self._delete_batch(
+                    queryset, batch_size, **batch_options
+                )
                 actual_deletions = deleted_objs.get(type_name, 0)
+            if expected_deletions == 0:
+                break
             deleted_count += actual_deletions
             self.print_success(
                 f'{dry_run_prefix}Deleted {deleted_count}/{total} {type_name}.'
@@ -170,8 +227,16 @@ class Command(CustomBaseCommand):
                 "WARNING: There were still pending asset uploads for expired items. "
                 "These were likely stale, so we aborted them"
             )
-        self.delete_by_batch(assets, Asset, batch_size)
-        self.delete_by_batch(items, Item, batch_size)
+        self.delete_by_batch(
+            assets, batch_size, collection_field='item__collection_id', size_field='file_size'
+        )
+        self.delete_by_batch(
+            items,
+            batch_size,
+            collection_field='collection_id',
+            size_field='total_data_size',
+            extent_out_of_sync=True
+        )
 
         if self.options['dry_run']:
             self.print_success(f'[dry run] would have removed {items_count} expired items')

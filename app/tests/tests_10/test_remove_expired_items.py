@@ -6,10 +6,12 @@ from unittest.mock import patch
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
+from django.db import connection
 from django.test import TestCase
 from django.utils import timezone
 
 from stac_api.management.commands.remove_expired_items import SafetyAbort
+from stac_api.models.collection import Collection
 from stac_api.models.item import Asset
 from stac_api.models.item import AssetUpload
 from stac_api.models.item import Item
@@ -362,3 +364,78 @@ class RemoveExpiredItemsManyWithProfiling(RemoveExpiredItemsBase):
         )
 
         return retval
+
+
+class RemoveExpiredItemsUpdateCollection(RemoveExpiredItemsBase):
+    expiring_items_count = 2
+    remaining_items_count = 2
+    file_size = 5
+
+    def make_assets(self, items, count=2):
+        assets = super().make_assets(items, count)
+        for asset in assets:
+            asset.file_size = self.file_size
+            asset.proj_epsg = 2056 if items is self.expiring_items else 4326
+        return assets
+
+    def setUp(self):
+        super().setUp()
+        self.other_collection = self.factory.create_collection_sample(
+            name='other-collection', db_create=True
+        ).model
+        Collection.objects.update(extent_out_of_sync=False)
+        self.collection.refresh_from_db()
+        self.other_collection.refresh_from_db()
+
+    @staticmethod
+    def count_collection_updates():
+        '''Number of collection rows updated in this transaction, including by triggers.'''
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT pg_stat_get_xact_tuples_updated('stac_api_collection'::regclass)"
+            )
+            return cursor.fetchone()[0]
+
+    def test_collection_values(self):
+        # All the statements of a test run in one transaction, in which now() is constant.
+        old_timestamp = timezone.now() - timedelta(days=1)
+        Collection.objects.update(updated=old_timestamp)
+        self.other_collection.refresh_from_db()
+        before = Collection.objects.get(pk=self.collection.pk)
+        self.assertEqual(before.total_data_size, 8 * self.file_size)
+        self.assertCountEqual(before.summaries_proj_epsg, [2056, 4326])
+
+        self.run_test(command_args=["--batch-size=3"])
+
+        after = Collection.objects.get(pk=before.pk)
+        self.assertEqual(after.total_data_size, 4 * self.file_size)
+        self.assertEqual(after.summaries_proj_epsg, [4326])
+        self.assertTrue(after.extent_out_of_sync)
+        self.assertNotEqual(after.etag, before.etag)
+        self.assertGreater(after.updated, old_timestamp)
+
+        other = Collection.objects.get(pk=self.other_collection.pk)
+        self.assertEqual(other.etag, self.other_collection.etag)
+        self.assertEqual(other.updated, old_timestamp)
+        self.assertFalse(other.extent_out_of_sync)
+
+    def test_collection_updated_once_per_batch(self):
+        updates_before = self.count_collection_updates()
+
+        self.run_test()
+
+        # One batch of assets, one batch of items, and two updates of the summary, when the count of
+        # the removed proj:epsg value reaches 1 and then 0.
+        self.assertEqual(self.count_collection_updates() - updates_before, 4)
+
+    def test_triggers_enabled_after_command(self):
+        self.run_test()
+        self.collection.refresh_from_db()
+        size_before = self.collection.total_data_size
+
+        Asset.objects.create(
+            item=self.remaining_items[0], name='new-asset.tiff', file_size=self.file_size
+        )
+
+        self.collection.refresh_from_db()
+        self.assertEqual(self.collection.total_data_size, size_before + self.file_size)
