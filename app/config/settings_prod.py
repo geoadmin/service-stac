@@ -159,6 +159,12 @@ DB_POOL = env.json('DB_POOL', default=None)
 if DB_POOL:
     DATABASES['default']['OPTIONS']['pool'] = DB_POOL
 
+# Maximum duration in milliseconds of a single SQL statement. When unset, no value is sent and the
+# timeout configured on the PostgreSQL side (server, database or role) applies.
+DB_STATEMENT_TIMEOUT_MS = env.int('DB_STATEMENT_TIMEOUT_MS', default=None)
+if DB_STATEMENT_TIMEOUT_MS is not None:
+    DATABASES['default']['OPTIONS']['options'] = f'-c statement_timeout={DB_STATEMENT_TIMEOUT_MS}'
+
 # Password validation
 # https://docs.djangoproject.com/en/5.2/ref/settings/#auth-password-validators
 
