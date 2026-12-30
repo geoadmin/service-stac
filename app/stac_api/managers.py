@@ -1,5 +1,6 @@
 import logging
 
+from django.apps import apps
 from django.contrib.gis.db import models
 from django.contrib.gis.geos import GEOSGeometry
 from django.db.models import Q
@@ -210,7 +211,14 @@ class ItemQuerySet(models.QuerySet):
         Returns:
             queryset filtered by a list of collections
         '''
-        return self.filter(collection__name__in=collections_array)
+        # Resolve the ids in a separate query. Filtering by name, or by a subquery, lets PostgreSQL
+        # look up the collection of every item that matches the other filters, e.g. the bbox.
+        collection_model = apps.get_model('stac_api', 'Collection')
+        collection_ids = list(
+            collection_model.objects.filter(name__in=collections_array
+                                           ).values_list('id', flat=True)
+        )
+        return self.filter(collection_id__in=collection_ids)
 
     def filter_by_intersects(self, intersects):
         '''Filter by intersects parameter

@@ -5,8 +5,10 @@ from datetime import datetime
 from datetime import timedelta
 from unittest.mock import patch
 
+from django.db import connection
 from django.test import Client
 from django.test import override_settings
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from stac_api.utils import fromisoformat
@@ -369,6 +371,33 @@ class SearchEndpointTestCaseOne(StacBaseTestCase):
         self.assertStatusCode(200, response)
         json_data = response.json()
         self.assertEqual(len(json_data['features']), 0)
+
+    def test_collections_returns_only_requested_collections(self):
+        expected = {}
+        for name in ['collection-a', 'collection-b', 'collection-c']:
+            collection = self.factory.create_collection_sample(name=name, db_create=True).model
+            item = self.factory.create_item_sample(collection, name=f'item-{name}', db_create=True)
+            expected[name] = item['name']
+
+        response = self.client.get(
+            f"{self.path}?collections=collection-a,collection-b,does-not-exist"
+        )
+
+        self.assertStatusCode(200, response)
+        self.assertCountEqual([feature['id'] for feature in response.json()['features']],
+                              [expected['collection-a'], expected['collection-b']])
+
+    def test_collections_filters_items_by_collection_id(self):
+        with CaptureQueriesContext(connection) as context:
+            response = self.client.get(f"{self.path}?collections=collection-1")
+
+        self.assertStatusCode(200, response)
+        self.assertGreater(len(response.json()['features']), 0)
+        item_queries = [query['sql'] for query in context if 'FROM "stac_api_item"' in query['sql']]
+        self.assertGreater(len(item_queries), 0)
+        for sql in item_queries:
+            self.assertIn('"stac_api_item"."collection_id" IN (', sql)
+            self.assertNotIn('"stac_api_collection"."name" IN (', sql)
 
     def test_collections_post_valid(self):
         collections = ["collection-1"]
